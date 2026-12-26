@@ -63,14 +63,14 @@ pub fn list(args: Args) -> Result<()> {
     args.finish()?;
     let table = ProcessTable::snapshot()?;
     println!(
-        "{:>7} {:>7}  {:<24} {:<5} {:>7}  再生機器",
-        "番号", "親番号", "実行ファイル", "状態", "dBFS"
+        "{:>7} {:>7}  {:<24} {:<5} {:>7} {:>6}  再生機器",
+        "番号", "親番号", "実行ファイル", "状態", "dBFS", "音量"
     );
     for session in device::sessions()? {
         let exe = table.get(session.pid).map_or("?", |p| p.exe.as_str());
         let root = table.root_of(session.pid).map_or(0, |p| p.pid);
         println!(
-            "{:>7} {:>7}  {:<24} {:<5} {:>7}  {}",
+            "{:>7} {:>7}  {:<24} {:<5} {:>7} {:>5.0}%  {}",
             session.pid,
             root,
             exe,
@@ -80,6 +80,7 @@ pub fn list(args: Args) -> Result<()> {
                 "待機"
             },
             db(session.peak),
+            session.mixer_level * 100.0,
             session.endpoint
         );
     }

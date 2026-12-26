@@ -36,6 +36,10 @@ fn main() -> std::process::ExitCode {
     let result = (|| {
         let mut args = args::Args::parse(std::env::args().skip(1))?;
         let command = args.positional().unwrap_or_default();
+        if args.flag("--help") {
+            println!("{USAGE}");
+            return Ok(());
+        }
         mix_windows::device::init_com()?;
         match command.as_str() {
             "info" => info::info(args),

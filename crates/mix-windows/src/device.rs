@@ -1,6 +1,11 @@
-use wasapi::{Device, DeviceEnumerator, Direction, Role, SessionState};
-use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+use wasapi::{Device, DeviceEnumerator, Direction, Role};
+use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioMeterInformation};
+use windows::Win32::Media::Audio::{
+    AudioSessionStateActive, IAudioSessionControl2, IAudioSessionEnumerator, IAudioSessionManager2,
+    ISimpleAudioVolume,
+};
 use windows::Win32::System::Com::CLSCTX_ALL;
+use windows::core::Interface;
 
 use crate::{Context, Result};
 
@@ -104,8 +109,10 @@ pub fn endpoint_volume(id: &str) -> Result<(f32, bool)> {
 pub struct Session {
     pub pid: u32,
     pub active: bool,
-    /// Windowsの音量メーターが示す現在のピーク
+    /// Windowsの音量メーターが示す現在のピーク。音量ミキサーの設定は反映されない
     pub peak: f32,
+    /// 音量ミキサーの音量(0〜1)。ミュート中は0
+    pub mixer_level: f32,
     pub endpoint: String,
 }
 
@@ -115,32 +122,98 @@ pub fn sessions() -> Result<Vec<Session>> {
         .and_then(|e| e.get_device_collection(Direction::Render))
         .context("音声機器の一覧を取得できません")?;
     let mut sessions = Vec::new();
+    // 調べている間に機器や音が消えることがあるので、失敗したものは飛ばす。
+    // ただし1つも読めなければ、監視が働いていないと分かるようにエラーにする
+    let mut failure = None;
     for device in &devices {
-        // 調べている間に機器や音が消えることがあるので、失敗したものは飛ばす
         let Ok(device) = device else { continue };
         let endpoint = device.get_friendlyname().unwrap_or_default();
-        let Ok(list) = device
-            .get_iaudiosessionmanager()
-            .and_then(|m| m.get_audiosessionenumerator())
-        else {
-            continue;
+        let list = unsafe {
+            device
+                .as_immdevice()
+                .Activate::<IAudioSessionManager2>(CLSCTX_ALL, None)
+                .and_then(|manager| manager.GetSessionEnumerator())
         };
-        for session in &list {
-            let Ok(session) = session else { continue };
-            let pid = session.get_process_id().unwrap_or(0);
-            if pid == 0 {
+        let list = match list {
+            Ok(list) => list,
+            Err(error) => {
+                failure = Some(error);
                 continue;
             }
-            sessions.push(Session {
-                pid,
-                active: matches!(session.get_state(), Ok(SessionState::Active)),
-                peak: session
-                    .get_audiometerinformation()
-                    .and_then(|m| m.get_peak_value())
-                    .unwrap_or(0.0),
-                endpoint: endpoint.clone(),
-            });
+        };
+        for index in 0..unsafe { list.GetCount() }.unwrap_or(0) {
+            match unsafe { read_session(&list, index, &endpoint) } {
+                Ok(session) if session.pid != 0 => sessions.push(session),
+                Ok(_) => {}
+                Err(error) => failure = Some(error),
+            }
         }
     }
-    Ok(sessions)
+    match failure {
+        Some(error) if sessions.is_empty() => {
+            Err(error).context("アプリごとの音量を読み取れません")
+        }
+        _ => Ok(sessions),
+    }
+}
+
+unsafe fn read_session(
+    list: &IAudioSessionEnumerator,
+    index: i32,
+    endpoint: &str,
+) -> windows::core::Result<Session> {
+    unsafe {
+        let control = list.GetSession(index)?;
+        let volume: ISimpleAudioVolume = control.cast()?;
+        Ok(Session {
+            pid: control.cast::<IAudioSessionControl2>()?.GetProcessId()?,
+            active: control.GetState()? == AudioSessionStateActive,
+            peak: control.cast::<IAudioMeterInformation>()?.GetPeakValue()?,
+            mixer_level: if volume.GetMute()?.as_bool() {
+                0.0
+            } else {
+                volume.GetMasterVolume()?
+            },
+            endpoint: endpoint.to_string(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stream::{RenderStats, render};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+    /// 再生機器のないPC(CIなど)では何も確かめずに終わる。
+    /// Wineは音声セッションの一覧に対応していないため失敗する。実機で確かめること。
+    #[test]
+    fn own_session_is_listed_with_its_mixer_level() {
+        init_com().unwrap();
+        let Ok(output) = default(Direction::Render, Role::Console) else {
+            eprintln!("再生機器がないため省略");
+            return;
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let player = {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                render(&output.id, 20, 240, &RenderStats::default(), &stop, |out| {
+                    out.fill(0.0)
+                })
+            })
+        };
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let sessions = sessions().unwrap();
+        stop.store(true, Relaxed);
+        player.join().unwrap().unwrap();
+
+        let own = sessions
+            .iter()
+            .find(|s| s.pid == std::process::id())
+            .expect("自分の音声セッションが見つからない");
+        assert!(own.active);
+        assert!((0.0..=1.0).contains(&own.mixer_level));
+    }
 }

@@ -171,6 +171,9 @@ pub fn run(mut args: Args) -> Result<()> {
     let mut browser_worker: Option<Worker> = None;
     let (mut mic_restarts, mut browser_restarts) = (0, 0);
     let mut browser_sounding_since: Option<Instant> = None;
+    let mut browser_started = 0;
+    let mut mixer_level = None;
+    let mut watch_failed = false;
     let mut waiting = false;
     let mut analysis = Analysis::new(clicks)?;
     let mut history: Vec<Sample> = Vec::new();
@@ -230,6 +233,7 @@ pub fn run(mut args: Args) -> Result<()> {
                 if source.is_some() {
                     log.note(format!("{second}秒: 対象を見つけました"));
                 }
+                browser_started = system::now_100ns();
                 browser_worker = source.map(|s| Worker::start(s, browser_sink.clone()));
             }
             if browser_worker.is_none() && !waiting {
@@ -241,30 +245,61 @@ pub fn run(mut args: Args) -> Result<()> {
             }
             waiting = browser_worker.is_none();
 
-            if let Some(Source::ProcessTree(pid)) =
-                browser_worker.as_ref().map(|w| w.source.clone())
-                && let Ok(audio) = tree_audio(pid)
+            let audio = match browser_worker.as_ref().map(|w| &w.source) {
+                Some(Source::ProcessTree(pid)) => Some(tree_audio(*pid)),
+                _ => None,
+            };
+            if let Some(Err(reason)) = &audio
+                && !watch_failed
             {
+                log.note(format!(
+                    "{second}秒: {reason}。混入と停止の監視が働きません"
+                ));
+                watch_failed = true;
+            }
+            if let Some(Ok(audio)) = audio {
                 if !audio.strangers.is_empty() && shared.gate.swap(false, Relaxed) {
                     log.note(format!(
                         "{second}秒: ブラウザ以外の音({})が混ざるため、送出をOFFにしました",
                         audio.strangers.join(" ")
                     ));
                 }
-                // Windowsのメーターは動いているのに、10秒間まったく届かなければ作り直す
-                if audio.peak < 1e-3 {
+                if let Some(level) = audio.mixer_level
+                    && mixer_level != Some(level)
+                {
+                    if level < 1.0 {
+                        log.note(format!(
+                            "{second}秒: 音量ミキサーで対象が{:.0}%です。相手に届く音も小さくなります",
+                            level * 100.0
+                        ));
+                    } else if mixer_level.is_some() {
+                        log.note(format!("{second}秒: 音量ミキサーが100%に戻りました"));
+                    }
+                    mixer_level = Some(level);
+                }
+
+                // 実機では、無音の間もデータが毎秒約100回届いた。届いていたものが止まったら故障
+                let packet_at = browser_feed.last_packet.load(Relaxed);
+                let stopped = packet_at > browser_started && seconds_since(packet_at) > 3.0;
+                // データは届くが中身が無音のままの場合。ミキサーのミュートと取り違えない
+                let silent = if audio.expected_peak < 1e-3 {
                     browser_sounding_since = None;
+                    false
                 } else {
                     let since = browser_sounding_since.get_or_insert_with(Instant::now);
-                    let quiet = seconds_since(browser_feed.last_sound.load(Relaxed)) > 10.0;
-                    if since.elapsed() > Duration::from_secs(10) && quiet {
-                        log.note(format!(
-                            "{second}秒: 再生中なのに音が届きません。取り込みを作り直します"
-                        ));
-                        browser_restarts += 1;
-                        browser_sounding_since = None;
-                        drop(browser_worker.take());
-                    }
+                    since.elapsed() > Duration::from_secs(10)
+                        && seconds_since(browser_feed.last_sound.load(Relaxed)) > 10.0
+                };
+                if stopped || silent {
+                    let reason = if stopped {
+                        "データが止まりました"
+                    } else {
+                        "再生中なのに無音です"
+                    };
+                    log.note(format!("{second}秒: {reason}。取り込みを作り直します"));
+                    browser_restarts += 1;
+                    browser_sounding_since = None;
+                    drop(browser_worker.take());
                 }
             }
         }

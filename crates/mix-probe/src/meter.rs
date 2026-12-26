@@ -41,10 +41,10 @@ pub fn meter(mut args: Args) -> Result<()> {
 
     println!("単位はdBFS。A={TONE_A}Hz B={TONE_B}Hz C={CLICK}Hz(断続音)。Ctrl+C で終了");
     println!(
-        "{:>5} {:>6} {:>8} {:>8} {:>8} {:>8} {:>10}  混入の疑い",
-        "秒", "受信数", "ピーク", "A", "B", "C", "OSメーター"
+        "{:>5} {:>6} {:>8} {:>8} {:>8} {:>8} {:>10} {:>6}  混入の疑い",
+        "秒", "受信数", "ピーク", "A", "B", "C", "OSメーター", "ミキサー"
     );
-    log.line("秒,受信数,受信フレーム,ピーク,A,B,C,OSメーター,混入の疑い");
+    log.line("秒,受信数,受信フレーム,ピーク,A,B,C,OSメーター,ミキサー音量,混入の疑い");
     let start = Instant::now();
     let mut worker: Option<Worker> = None;
     let mut tick = 0;
@@ -63,11 +63,12 @@ pub fn meter(mut args: Args) -> Result<()> {
         }
 
         // Windowsのメーターは瞬間値なので、1秒の中で何度か読む
-        let (mut os_peak, mut strangers) = (0f32, Vec::new());
+        let (mut os_peak, mut mixer, mut strangers) = (0f32, None, Vec::new());
         for _ in 0..5 {
             std::thread::sleep(Duration::from_millis(150));
             if let Some(audio) = pid.map(tree_audio).transpose()? {
                 os_peak = os_peak.max(audio.peak);
+                mixer = audio.mixer_level;
                 strangers = audio.strangers;
             }
         }
@@ -91,12 +92,13 @@ pub fn meter(mut args: Args) -> Result<()> {
             (db(peak), tone(TONE_A), tone(TONE_B), tone(CLICK))
         };
         let strangers = strangers.join(" ");
+        let mixer = mixer.map_or("-".into(), |level| format!("{:.0}%", level * 100.0));
         println!(
-            "{tick:>5} {packets:>6} {peak:>8} {a:>8} {b:>8} {c:>8} {:>10}  {strangers}",
+            "{tick:>5} {packets:>6} {peak:>8} {a:>8} {b:>8} {c:>8} {:>10} {mixer:>6}  {strangers}",
             db(os_peak)
         );
         log.line(format!(
-            "{tick},{packets},{},{peak},{a},{b},{c},{},{strangers}",
+            "{tick},{packets},{},{peak},{a},{b},{c},{},{mixer},{strangers}",
             mono.len(),
             db(os_peak)
         ));

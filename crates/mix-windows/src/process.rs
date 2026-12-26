@@ -124,3 +124,31 @@ fn is_older(parent: u32, child: u32) -> bool {
         _ => true,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tree_contains_grandchildren_but_not_parent() {
+        let mut child = std::process::Command::new("cmd")
+            .args(["/c", "ping -n 6 127.0.0.1 >nul"])
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let table = ProcessTable::snapshot().unwrap();
+        let me = std::process::id();
+        let from_child = table.tree(child.id());
+        let from_me = table.tree(me);
+        let _ = child.wait();
+
+        let grandchild = from_child
+            .iter()
+            .find(|pid| table.get(**pid).is_some_and(|p| p.exe == "ping.exe"))
+            .expect("孫プロセスが見つからない");
+        assert!(from_me.contains(grandchild));
+        assert!(!from_child.contains(&me));
+        // 実行ファイル名が違う親へは、さかのぼらない
+        assert_eq!(table.root_of(*grandchild).unwrap().pid, *grandchild);
+    }
+}

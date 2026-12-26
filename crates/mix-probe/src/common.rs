@@ -92,8 +92,12 @@ fn refuse_voice_chat(pid: u32) -> Result<()> {
 
 /// 対象のツリーが出している音
 pub struct TreeAudio {
-    /// Windowsの音量メーターが示すピーク
+    /// Windowsの音量メーターが示すピーク。音量ミキサーの設定は反映されない
     pub peak: f32,
+    /// 音量ミキサーの設定を反映したピーク。取り込めるはずの大きさ
+    pub expected_peak: f32,
+    /// 音量ミキサーの音量(0〜1)。複数あれば最も小さいもの
+    pub mixer_level: Option<f32>,
     /// 親と違う実行ファイルなのに音を出しているもの(混入の疑い)
     pub strangers: Vec<String>,
 }
@@ -104,16 +108,24 @@ pub fn tree_audio(root: u32) -> Result<TreeAudio> {
     let root_exe = table.get(root).map(|p| p.exe.clone()).unwrap_or_default();
     let mut audio = TreeAudio {
         peak: 0.0,
+        expected_peak: 0.0,
+        mixer_level: None,
         strangers: Vec::new(),
     };
     for Session {
-        pid, active, peak, ..
+        pid,
+        active,
+        peak,
+        mixer_level,
+        ..
     } in device::sessions()?
     {
         if !active || !tree.contains(&pid) {
             continue;
         }
         audio.peak = audio.peak.max(peak);
+        audio.expected_peak = audio.expected_peak.max(peak * mixer_level);
+        audio.mixer_level = Some(audio.mixer_level.unwrap_or(1.0).min(mixer_level));
         let exe = table.get(pid).map(|p| p.exe.clone()).unwrap_or_default();
         if exe != root_exe && !audio.strangers.contains(&exe) {
             audio.strangers.push(exe);
