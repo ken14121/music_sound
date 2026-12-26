@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering::Relaxed};
 
 use rtrb::{Consumer, Producer, RingBuffer};
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
@@ -26,6 +26,8 @@ pub struct InputStats {
     /// バッファが満杯で受け取れなかったフレーム
     pub overflow_frames: AtomicU64,
     pub received_frames: AtomicU64,
+    /// 取り込みを始め直したら立てる。増やしてあった目標残量が初期値に戻る
+    pub reconnected: AtomicBool,
 }
 
 /// 取り込みスレッドが使う書き込み側。
@@ -70,7 +72,12 @@ pub struct TrackInput {
     stats: Arc<InputStats>,
     state: State,
     started_once: bool,
+    initial_target: usize,
     target: usize,
+    /// 鳴り始めてからのブロック数
+    playing_blocks: u32,
+    /// 鳴り始めの音切れを1回見逃した
+    forgiven: bool,
     scratch: Vec<f32>,
     last: [f32; CHANNELS],
     fade_in: bool,
@@ -105,7 +112,10 @@ pub fn input_pair(target_ms: f64) -> (InputWriter, TrackInput) {
         stats: stats.clone(),
         state: State::Filling { blocks: 0 },
         started_once: false,
+        initial_target: target,
         target,
+        playing_blocks: 0,
+        forgiven: false,
         scratch,
         last: [0.0; CHANNELS],
         fade_in: true,
@@ -121,6 +131,8 @@ impl TrackInput {
     /// 音切れのたびに目標残量を10ms増やす。遅延が際限なく増えないよう60msで止める
     const TARGET_STEP: usize = SAMPLE_RATE as usize / 100;
     const TARGET_MAX: usize = SAMPLE_RATE as usize * 60 / 1000;
+    /// 鳴り始めの1秒は届き方が乱れやすい。この間の最初の音切れでは目標残量を増やさない
+    const SETTLING_BLOCKS: u32 = SAMPLE_RATE / BLOCK_FRAMES as u32;
     /// 0.2秒
     const SHORT_GAP_BLOCKS: u32 = SAMPLE_RATE / 5 / BLOCK_FRAMES as u32;
 
@@ -137,6 +149,11 @@ impl TrackInput {
         self.consumer.slots() / CHANNELS
     }
 
+    fn set_target(&mut self, frames: usize) {
+        self.target = frames;
+        self.controller.set_target(frames as f64);
+    }
+
     fn discard(&mut self, frames: usize) {
         if let Ok(chunk) = self.consumer.read_chunk(frames * CHANNELS) {
             chunk.commit_all();
@@ -146,6 +163,11 @@ impl TrackInput {
     /// 1ブロック取り出す。音がないときは無音を書き、`false` を返す。
     pub fn read_block(&mut self, out: &mut [f32]) -> bool {
         debug_assert_eq!(out.len(), BLOCK_SAMPLES);
+        if self.stats.reconnected.swap(false, Relaxed) {
+            self.set_target(self.initial_target);
+            self.playing_blocks = 0;
+            self.forgiven = false;
+        }
         if let State::Filling { blocks } = self.state {
             if self.fill() < self.target.max(self.resampler.input_frames_next()) {
                 self.state = State::Filling {
@@ -158,10 +180,14 @@ impl TrackInput {
                 if blocks < Self::SHORT_GAP_BLOCKS {
                     self.stats.short_gaps.fetch_add(1, Relaxed);
                     // まとまって届く機器では余裕が足りない。同じ音切れを繰り返さないよう増やす
-                    self.target = (self.target + Self::TARGET_STEP).min(Self::TARGET_MAX);
-                    self.controller.set_target(self.target as f64);
+                    let settling = self.playing_blocks < Self::SETTLING_BLOCKS;
+                    if !settling || std::mem::replace(&mut self.forgiven, true) {
+                        self.set_target((self.target + Self::TARGET_STEP).min(Self::TARGET_MAX));
+                    }
                 } else {
                     self.stats.idle_gaps.fetch_add(1, Relaxed);
+                    self.playing_blocks = 0;
+                    self.forgiven = false;
                 }
             }
             self.started_once = true;
@@ -173,6 +199,7 @@ impl TrackInput {
             self.fade_in = true;
         }
 
+        self.playing_blocks = self.playing_blocks.saturating_add(1);
         let fill = self.fill();
         if fill > self.target + Self::EXCESS_FRAMES {
             let excess = fill - self.target;
@@ -370,9 +397,35 @@ mod tests {
             }
         }
         gaps.push(track.stats().short_gaps.load(Relaxed));
-        assert!(gaps[1] <= 4, "調整中の音切れ {gaps:?}");
+        assert!(gaps[1] <= 5, "調整中の音切れ {gaps:?}");
         assert_eq!(gaps[1], gaps[2], "後半の1分は音切れなし");
         assert!(track.target <= TrackInput::TARGET_MAX);
+    }
+
+    #[test]
+    fn reconnecting_restores_the_original_latency() {
+        let (mut writer, mut track) = input_pair(20.0);
+        let mut device = Device::new(0.0);
+        let mut out = [0.0; BLOCK_SAMPLES];
+        let mut run = |track: &mut TrackInput, blocks: usize, feed: bool| {
+            for _ in 0..blocks {
+                if feed {
+                    device.advance(&mut writer);
+                }
+                track.read_block(&mut out);
+            }
+        };
+        run(&mut track, 100, true);
+        run(&mut track, 20, false); // 鳴り始め直後の音切れ
+        run(&mut track, 400, true);
+        assert_eq!(track.target, 960);
+        run(&mut track, 20, false); // 落ち着いた後の音切れ
+        run(&mut track, 400, true);
+        assert_eq!(track.target, 1440);
+        track.stats().reconnected.store(true, Relaxed);
+        run(&mut track, 200 * 120, true);
+        assert_eq!(track.target, 960);
+        assert!((track.controller.average() - 960.0).abs() < 240.0);
     }
 
     #[test]

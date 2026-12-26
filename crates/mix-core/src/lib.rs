@@ -10,7 +10,7 @@ mod input;
 
 pub use analysis::{burst_onset, first_above, goertzel_amplitude, last_above};
 pub use drift::DriftController;
-pub use dynamics::{Gate, Limiter};
+pub use dynamics::{Delay, Gate, Limiter};
 pub use input::{InputStats, InputWriter, TrackInput, input_pair};
 
 pub const SAMPLE_RATE: u32 = 48_000;

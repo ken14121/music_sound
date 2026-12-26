@@ -24,10 +24,11 @@ const USAGE: &str = "\
   meter --target 対象      取り込んだ音に含まれる合図音の大きさを表示する(VCには流さない)
         [--seconds 秒]
   hotkey                   ホットキーが届くかを確かめる
-  latency [--count 回]     効果音と送出切替の遅延を測る(VB-CABLEが必要)
+  latency [--count 回] [--queue-ms ミリ秒]
+                           効果音と送出切替の遅延を測る(VB-CABLEが必要)
   run   [--target 対象]    マイクとブラウザの音をVB-CABLEに流す
         [--mic 名前の一部] [--mic-db dB] [--browser-db dB]
-        [--minutes 分] [--clicks]
+        [--minutes 分] [--clicks] [--browser-delay-ms ミリ秒] [--queue-ms ミリ秒]
 
 対象: music-chrome | music-edge(専用ブラウザ) | exe:firefox.exe | pid:1234";
 

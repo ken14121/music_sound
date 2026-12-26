@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 
 use ebur128::{EbuR128, Mode};
 use mix_core::{
-    BLOCK_FRAMES, BLOCK_SAMPLES, Gate, InputStats, InputWriter, Limiter, SAMPLE_RATE, TrackInput,
-    db_to_gain, frames_to_ms, input_pair,
+    BLOCK_FRAMES, BLOCK_SAMPLES, Delay, Gate, InputStats, InputWriter, Limiter, SAMPLE_RATE,
+    TrackInput, db_to_gain, frames_to_ms, input_pair,
 };
 use mix_windows::device::{self, DeviceInfo};
 use mix_windows::hotkey::{CtrlAltF, Hotkeys};
@@ -16,7 +16,7 @@ use wasapi::{Direction, Role};
 use crate::args::Args;
 use crate::common::{CLICK, Log, Sink, Target, Worker, tree_audio};
 
-/// 再生機器への先渡し量
+/// 再生機器への先渡し量(初期値)
 pub const QUEUE_MS: usize = 20;
 /// 仕様書7.1のピークの上限(初期値)
 pub const CEILING_DB: f32 = -3.0;
@@ -98,6 +98,10 @@ pub fn run(mut args: Args) -> Result<()> {
         .number("--minutes")?
         .map(|m| Duration::from_secs_f64(m * 60.0));
     let clicks = args.flag("--clicks");
+    let browser_delay = args.number("--browser-delay-ms")?.unwrap_or(0.0);
+    let queue_ms = args
+        .number("--queue-ms")?
+        .map_or(QUEUE_MS, |ms| ms as usize);
     let names = (args.value("--cable-in")?, args.value("--cable-out")?);
     args.finish()?;
     if target.is_some() {
@@ -121,6 +125,9 @@ pub fn run(mut args: Args) -> Result<()> {
         );
     }
     let mut log = Log::create("run")?;
+    log.line(format!(
+        "# 先渡し {queue_ms}ms、ブラウザの遅延 {browser_delay}ms"
+    ));
     system::keep_awake();
 
     let shared = Arc::new(Shared {
@@ -148,6 +155,7 @@ pub fn run(mut args: Args) -> Result<()> {
             browser: browser_track,
             mic_gain,
             shared: shared.clone(),
+            browser_delay: Delay::new(browser_delay),
             gate: Gate::closed(),
             limiter: Limiter::new(CEILING_DB),
             sfx_position: None,
@@ -156,7 +164,7 @@ pub fn run(mut args: Args) -> Result<()> {
         let (stats, stop) = (render_stats.clone(), stop.clone());
         std::thread::spawn(move || {
             let mut mixer = mixer;
-            stream::render(&cable_in.id, QUEUE_MS, BLOCK_FRAMES, &stats, &stop, |out| {
+            stream::render(&cable_in.id, queue_ms, BLOCK_FRAMES, &stats, &stop, |out| {
                 mixer.process(out)
             })
         })
@@ -164,7 +172,7 @@ pub fn run(mut args: Args) -> Result<()> {
 
     log.line("経過秒,送出,マイクLUFS,ブラウザLUFS,マイク遅延推定ms,ブラウザ遅延推定ms,マイク残量ms,ブラウザ残量ms,\
 マイク補正ppm,ブラウザ補正ppm,マイク音切れ,ブラウザ音切れ,ブラウザ無音区間,マイク破棄,ブラウザ破棄,\
-機器側の抜け,出力音切れ,マイク作り直し,ブラウザ作り直し,CPU%,メモリMB");
+機器側の抜け,出力音切れ,出力ぎりぎり,出力最長間隔ms,マイク作り直し,ブラウザ作り直し,CPU%,メモリMB");
     let mic_source = Source::Device(mic.id);
     let mut mic_worker = Worker::start(mic_source.clone(), mic_sink.clone());
     let (mut mic_started, mut mic_lost) = (Instant::now(), false);
@@ -215,6 +223,7 @@ pub fn run(mut args: Args) -> Result<()> {
             mic_worker.stop();
             mic_worker = Worker::start(mic_source.clone(), mic_sink.clone());
             mic_started = Instant::now();
+            mic_stats.reconnected.store(true, Relaxed);
         }
 
         if let Some(target) = &target {
@@ -234,6 +243,7 @@ pub fn run(mut args: Args) -> Result<()> {
                     log.note(format!("{second}秒: 対象を見つけました"));
                 }
                 browser_started = system::now_100ns();
+                browser_stats.reconnected.store(true, Relaxed);
                 browser_worker = source.map(|s| Worker::start(s, browser_sink.clone()));
             }
             if browser_worker.is_none() && !waiting {
@@ -327,7 +337,7 @@ pub fn run(mut args: Args) -> Result<()> {
         let sample = Sample {
             second,
             mic_ms: path(&mic_feed, &mic_stats),
-            browser_ms: path(&browser_feed, &browser_stats),
+            browser_ms: path(&browser_feed, &browser_stats).map(|ms| ms + browser_delay),
             memory: system::memory_mb(),
             cpu,
         };
@@ -344,7 +354,7 @@ pub fn run(mut args: Args) -> Result<()> {
             show(sample.browser_ms),
             mic_stats.short_gaps.load(Relaxed),
             browser_stats.short_gaps.load(Relaxed),
-            render_stats.starved.load(Relaxed),
+            render_stats.underruns.load(Relaxed),
             cpu,
             sample.memory,
         );
@@ -353,14 +363,15 @@ pub fn run(mut args: Args) -> Result<()> {
         let lost =
             |s: &InputStats| s.dropped_frames.load(Relaxed) + s.overflow_frames.load(Relaxed);
         log.line(format!(
-            "{second},{},{},{},{},{},{:.1},{:.1},{:.1},{:.1},{},{},{},{},{},{},{},{mic_restarts},{browser_restarts},{cpu:.2},{:.2}",
+            "{second},{},{},{},{},{},{:.1},{:.1},{:.1},{:.1},{},{},{},{},{},{},{},{},{:.1},{mic_restarts},{browser_restarts},{cpu:.2},{:.2}",
             if gate { "ON" } else { "OFF" },
             show(mic_lufs), show(browser_lufs), show(sample.mic_ms), show(sample.browser_ms),
             fill(&mic_stats), fill(&browser_stats), ppm(&mic_stats), ppm(&browser_stats),
             mic_stats.short_gaps.load(Relaxed), browser_stats.short_gaps.load(Relaxed),
             browser_stats.idle_gaps.load(Relaxed), lost(&mic_stats), lost(&browser_stats),
             mic_feed.discontinuities.load(Relaxed) + browser_feed.discontinuities.load(Relaxed),
-            render_stats.starved.load(Relaxed), sample.memory,
+            render_stats.underruns.load(Relaxed), render_stats.near_misses.load(Relaxed),
+            render_stats.longest_wait.swap(0, Relaxed) as f64 / 10_000.0, sample.memory,
         ));
         history.push(sample);
     }
@@ -425,6 +436,7 @@ struct Mixer {
     browser: TrackInput,
     mic_gain: f32,
     shared: Arc<Shared>,
+    browser_delay: Delay,
     gate: Gate,
     limiter: Limiter,
     sfx_position: Option<usize>,
@@ -436,6 +448,7 @@ impl Mixer {
         let mut browser = [0f32; BLOCK_SAMPLES];
         self.mic.read_block(out);
         self.browser.read_block(&mut browser);
+        self.browser_delay.process(&mut browser);
         let browser_gain = db_to_gain(self.shared.browser_db());
         for (mic, browser) in out.iter_mut().zip(&mut browser) {
             *mic *= self.mic_gain;

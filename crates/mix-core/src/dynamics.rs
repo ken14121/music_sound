@@ -36,6 +36,32 @@ impl Gate {
     }
 }
 
+/// 固定の遅延。マイクより早く届くブラウザの音を、マイクに合わせるために使う。
+pub struct Delay {
+    buffer: Vec<[f32; CHANNELS]>,
+    position: usize,
+}
+
+impl Delay {
+    pub fn new(ms: f64) -> Self {
+        let frames = (ms.max(0.0) * SAMPLE_RATE as f64 / 1000.0).round() as usize;
+        Self {
+            buffer: vec![[0.0; CHANNELS]; frames],
+            position: 0,
+        }
+    }
+
+    pub fn process(&mut self, buffer: &mut [f32]) {
+        if self.buffer.is_empty() {
+            return;
+        }
+        for frame in buffer.chunks_exact_mut(CHANNELS) {
+            frame.swap_with_slice(&mut self.buffer[self.position]);
+            self.position = (self.position + 1) % self.buffer.len();
+        }
+    }
+}
+
 /// 先読み式のピークリミッター(左右連動)。
 ///
 /// 先読み区間の最小ゲインを移動平均するので、ピークが出てくる時点では
@@ -133,6 +159,23 @@ mod tests {
         let mut buffer = vec![1.0; 4800];
         gate.process(&mut buffer, false);
         assert!(buffer[962 * 2] == 0.0 && gate.is_silent());
+    }
+
+    #[test]
+    fn delay_shifts_by_the_requested_time() {
+        let original = sine(0.5, 440.0, 9600);
+        let mut signal = original.clone();
+        let mut delay = Delay::new(84.0);
+        for block in signal.chunks_mut(480) {
+            delay.process(block);
+        }
+        let shift = 4032 * CHANNELS; // 84ms
+        assert!(signal[..shift].iter().all(|s| *s == 0.0));
+        assert_eq!(signal[shift..], original[..original.len() - shift]);
+
+        let mut untouched = original.clone();
+        Delay::new(0.0).process(&mut untouched);
+        assert_eq!(untouched, original);
     }
 
     #[test]

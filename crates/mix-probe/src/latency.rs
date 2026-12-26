@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mix_core::{BLOCK_FRAMES, Gate, Limiter, SAMPLE_RATE};
+use mix_windows::device::DeviceInfo;
 use mix_windows::hotkey::{CtrlAltF, Hotkeys};
 use mix_windows::stream::{self, Packet, RenderStats, Source};
 use mix_windows::system::now_100ns;
@@ -23,18 +24,38 @@ struct Shared {
     sfx_made: AtomicU64,
 }
 
-/// (アプリが受け取った時刻, モノラルの音)
-type Received = Arc<Mutex<Vec<(u64, Vec<f32>)>>>;
+/// 届いた音。時刻は100ナノ秒単位
+struct Chunk {
+    arrived: u64,
+    /// CABLE Outputが先頭フレームを記録した時刻
+    recorded: Option<u64>,
+    mono: Vec<f32>,
+}
+
+type Received = Arc<Mutex<Vec<Chunk>>>;
 
 /// 効果音と送出切替が、CABLE Outputに現れるまでの時間を測る。
 /// 録音側で受け取れた時刻を使うので、Discordが受け取る条件に近い。
 pub fn latency(mut args: Args) -> Result<()> {
     let count = args.number("--count")?.unwrap_or(100.0) as usize;
+    let queue_ms = args
+        .number("--queue-ms")?
+        .map_or(QUEUE_MS, |ms| ms as usize);
     let names = (args.value("--cable-in")?, args.value("--cable-out")?);
     args.finish()?;
     let names = names.0.as_deref().zip(names.1.as_deref());
     let (cable_in, cable_out) = device::find_cable(names)?;
     let mut log = Log::create("latency")?;
+    let rate = |device: &DeviceInfo| {
+        device
+            .sample_rate
+            .map_or("不明".into(), |r| format!("{r}Hz"))
+    };
+    log.note(format!(
+        "先渡し {queue_ms}ms、CABLE Input {}、CABLE Output {}",
+        rate(&cable_in),
+        rate(&cable_out)
+    ));
     println!("終わるまで、キーボードに触らないでください(Discordの通話からは抜けておいてください)");
 
     let shared = Arc::new(Shared::default());
@@ -47,7 +68,11 @@ pub fn latency(mut args: Args) -> Result<()> {
                 .chunks_exact(2)
                 .map(|f| f[0].abs().max(f[1].abs()))
                 .collect();
-            received.lock().unwrap().push((packet.arrived, mono));
+            received.lock().unwrap().push(Chunk {
+                arrived: packet.arrived,
+                recorded: packet.recorded,
+                mono,
+            });
         }))
     };
     let mut capture = Worker::start(Source::Device(cable_out.id), sink);
@@ -70,7 +95,7 @@ pub fn latency(mut args: Args) -> Result<()> {
             let mut gate = Gate::closed();
             let mut limiter = Limiter::new(CEILING_DB);
             let (mut phase, mut sfx_left) = (0usize, 0usize);
-            stream::render(&cable_in.id, QUEUE_MS, BLOCK_FRAMES, &stats, &stop, |out| {
+            stream::render(&cable_in.id, queue_ms, BLOCK_FRAMES, &stats, &stop, |out| {
                 if shared.sfx.swap(false, Relaxed) {
                     shared.sfx_made.store(now_100ns(), Relaxed);
                     sfx_left = SAMPLE_RATE as usize / 20;
@@ -99,15 +124,25 @@ pub fn latency(mut args: Args) -> Result<()> {
     };
     std::thread::sleep(Duration::from_secs(2));
 
-    let collect = |since: u64| -> (Vec<u64>, Vec<f32>) {
-        let packets = received.lock().unwrap();
-        let mut arrived = Vec::new();
+    // 指定した時刻より後に届いた音と、各フレームの(受信時刻, 記録時刻)
+    let collect = |since: u64| {
+        let mut times = Vec::new();
         let mut samples = Vec::new();
-        for (time, mono) in packets.iter().filter(|(time, _)| *time >= since) {
-            arrived.resize(arrived.len() + mono.len(), *time);
-            samples.extend_from_slice(mono);
+        for chunk in received
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| c.arrived >= since)
+        {
+            times.extend((0..chunk.mono.len() as u64).map(|frame| {
+                let recorded = chunk
+                    .recorded
+                    .map(|t| t + frame * 10_000_000 / SAMPLE_RATE as u64);
+                (chunk.arrived, recorded)
+            }));
+            samples.extend_from_slice(&chunk.mono);
         }
-        (arrived, samples)
+        (times, samples)
     };
     let ms = |from: u64, to: u64| (to as f64 - from as f64) / 10_000.0;
     // 処理の周期と測定の間隔がそろわないよう、待ち時間を少しずつ変える
@@ -120,11 +155,9 @@ pub fn latency(mut args: Args) -> Result<()> {
 
     let mut sfx = Trials::new("効果音:キー操作から受信まで", 100.0, 0.95);
     let mut key = Trials::new("  うち キー操作から音の生成まで", f64::NAN, 0.95);
-    let mut path = Trials::new(
-        "  うち 音の生成から受信まで(VB-CABLEを含む)",
-        f64::NAN,
-        0.95,
-    );
+    // 先渡しとリミッター(約3ms)を含む。それらを引いた残りが、VB-CABLEとWindowsの分
+    let mut cable = Trials::new("  うち 音の生成からCABLE Outputの記録まで", f64::NAN, 0.95);
+    let mut reading = Trials::new("  うち 記録から受信まで", f64::NAN, 0.95);
     for trial in 0..count {
         rest(trial);
         let pressed = now_100ns();
@@ -132,13 +165,20 @@ pub fn latency(mut args: Args) -> Result<()> {
             return Err("キー操作を合成できません".into());
         }
         std::thread::sleep(Duration::from_millis(500));
-        let (arrived, samples) = collect(pressed);
+        let (times, samples) = collect(pressed);
         match mix_core::first_above(&samples, LEVEL * 0.1) {
             Some(index) => {
                 let made = shared.sfx_made.load(Relaxed);
-                sfx.add(ms(pressed, arrived[index]));
+                let (arrived, recorded) = times[index];
+                sfx.add(ms(pressed, arrived));
                 key.add(ms(pressed, made));
-                path.add(ms(made, arrived[index]));
+                match recorded {
+                    Some(recorded) => {
+                        cable.add(ms(made, recorded));
+                        reading.add(ms(recorded, arrived));
+                    }
+                    None => reading.missed += 1,
+                }
             }
             None => sfx.missed += 1,
         }
@@ -158,7 +198,7 @@ pub fn latency(mut args: Args) -> Result<()> {
             let switched = now_100ns();
             shared.gate.store(open, Relaxed);
             std::thread::sleep(Duration::from_millis(500));
-            let (arrived, samples) = collect(switched);
+            let (times, samples) = collect(switched);
             let index = if open {
                 mix_core::first_above(&samples, LEVEL * 0.9)
             } else {
@@ -167,7 +207,7 @@ pub fn latency(mut args: Args) -> Result<()> {
                     .filter(|index| index + SAMPLE_RATE as usize / 10 < samples.len())
             };
             match index {
-                Some(index) => trials.add(ms(switched, arrived[index])),
+                Some(index) => trials.add(ms(switched, times[index].0)),
                 None => trials.missed += 1,
             }
         }
@@ -178,13 +218,15 @@ pub fn latency(mut args: Args) -> Result<()> {
         .join()
         .map_err(|_| "再生スレッドが異常終了しました")?;
     log.line("項目,回数,失敗,中央値ms,95%ms,最大ms,目標ms,判定");
-    for trials in [sfx, key, path, on, off] {
+    for trials in [sfx, key, cable, reading, on, off] {
         trials.report(&mut log);
     }
     log.note(format!(
-        "出力側の先渡し: 平均{:.1}ms、音切れ{}回、音声用の優先度: {}",
+        "出力側の先渡し: 平均{:.1}ms、音切れ{}回、ぎりぎり{}回、書き込みの最長間隔{:.1}ms、音声用の優先度: {}",
         mix_core::frames_to_ms(stats.average_queued_frames()),
-        stats.starved.load(Relaxed),
+        stats.underruns.load(Relaxed),
+        stats.near_misses.load(Relaxed),
+        stats.longest_wait.load(Relaxed) as f64 / 10_000.0,
         if stats.mmcss.load(Relaxed) {
             "有効"
         } else {

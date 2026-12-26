@@ -14,6 +14,8 @@ pub struct DeviceInfo {
     pub id: String,
     pub name: String,
     pub interface: String,
+    /// Windowsの設定での形式(Hz)。48000以外だと変換が入る
+    pub sample_rate: Option<u32>,
 }
 
 impl DeviceInfo {
@@ -22,6 +24,10 @@ impl DeviceInfo {
             id: device.get_id().context("機器の番号を取得できません")?,
             name: device.get_friendlyname().unwrap_or_default(),
             interface: device.get_interface_friendlyname().unwrap_or_default(),
+            sample_rate: device
+                .get_device_format()
+                .ok()
+                .map(|f| f.get_samplespersec()),
         })
     }
 

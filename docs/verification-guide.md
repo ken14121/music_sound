@@ -160,6 +160,38 @@ Discordで、入力デバイスを **CABLE Output** にし、ノイズ抑制(Kri
 
 専用ブラウザを音量ミキサーで30秒ほどミュートし、「取り込みを作り直します」と**出ない**ことも確かめてください。
 
+### 手順10 直した点と遅延の再測定(約20分)
+
+2時間の運転までの結果を受けて、測り方とバッファの扱いを直しました。**新しい `mix-probe.exe` を使ってください。**
+
+1. 遅延の内訳を、2つの先渡し量で測ります。それぞれ約1分、キーボードに触らずに待ちます。
+
+```powershell
+.\mix-probe.exe latency --count 40 --queue-ms 20
+```
+
+```powershell
+.\mix-probe.exe latency --count 40 --queue-ms 10
+```
+
+2. VB-CABLEの内部バッファを小さくします。`VBCABLE_ControlPanel.exe` を**管理者として実行**し、「Max Latency」の**元の値を控えてから** 2048 に変えます。変更に再起動が要るかは、画面の案内に従ってください。Discordやゲームで音が途切れるようになったら、元の値に戻します。
+3. 変更後に、1をもう一度行います。
+4. ずれの補正を確かめます。手順7と同じ状態で、遅延なし、遅延ありの順に測ります。`84` は、1回目に出た中央値に置き換えます。
+
+```powershell
+.\mix-probe.exe run --target music-chrome --clicks --minutes 1
+```
+
+```powershell
+.\mix-probe.exe run --target music-chrome --clicks --minutes 1 --browser-delay-ms 84
+```
+
+5. 音楽を流して10分間動かし、途中で専用ブラウザを一度開き直します。ログの「ブラウザ残量ms」が、開き直した後も20前後のままかを見ます。
+
+```powershell
+.\mix-probe.exe run --target music-chrome --minutes 10
+```
+
 ### 任意 DRM付きの音(V14)
 
 利用中の音楽・動画配信サービスを専用ブラウザで再生し、`meter` のピーク列が動くかだけを見ます。無音の場合は「使えない」と記録し、回避はしません。

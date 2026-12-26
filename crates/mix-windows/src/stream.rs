@@ -98,8 +98,12 @@ pub fn capture(source: &Source, stop: &AtomicBool, mut sink: impl FnMut(Packet))
 
 #[derive(Default)]
 pub struct RenderStats {
-    /// 書き込む直前にバッファが空だった回数(出力側の音切れ)
-    pub starved: AtomicU32,
+    /// 先渡しした量より長く書き込めず、確実に音が途切れた回数
+    pub underruns: AtomicU32,
+    /// 書き込む直前に空だったが、途切れたとは限らない回数
+    pub near_misses: AtomicU32,
+    /// 書き込みの間隔の最大(100ナノ秒)
+    pub longest_wait: AtomicU64,
     /// 書き込んだ直後のバッファ残量(フレーム)の合計と回数
     pub queued_sum: AtomicU64,
     pub queued_count: AtomicU64,
@@ -148,14 +152,26 @@ pub fn render(
         return Err(format!("再生バッファが小さすぎます({capacity}フレーム)"));
     }
 
+    // 1周期分しか先渡ししない設定では、毎回空になるのが普通
+    let period = SAMPLE_RATE / 100;
     let mut samples = vec![0f32; block_frames * 2];
     let mut bytes = vec![0u8; block_frames * FRAME_BYTES];
+    let (mut written_at, mut written_frames) = (0u64, 0usize);
     let mut started = false;
     let mut silent_waits = 0;
     while !stop.load(Relaxed) {
         let mut queued = client.get_current_padding().context("再生が止まりました")? as usize;
-        if started && queued == 0 {
-            stats.starved.fetch_add(1, Relaxed);
+        let now = now_100ns();
+        if started {
+            let waited = now - written_at;
+            stats.longest_wait.fetch_max(waited, Relaxed);
+            // 再生側は1周期分を先に持っていくので、空になってから1周期までは途切れたと言い切れない
+            let covered = (written_frames + period) as u64 * 10_000_000 / SAMPLE_RATE as u64;
+            if queued == 0 && waited > covered {
+                stats.underruns.fetch_add(1, Relaxed);
+            } else if queued == 0 && target > period {
+                stats.near_misses.fetch_add(1, Relaxed);
+            }
         }
         while queued + block_frames <= target {
             fill(&mut samples);
@@ -167,6 +183,7 @@ pub fn render(
                 .context("再生が止まりました")?;
             queued += block_frames;
         }
+        (written_at, written_frames) = (now, queued);
         stats.queued_sum.fetch_add(queued as u64, Relaxed);
         stats.queued_count.fetch_add(1, Relaxed);
         if !started {

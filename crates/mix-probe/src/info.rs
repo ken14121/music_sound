@@ -35,7 +35,10 @@ pub fn info(args: Args) -> Result<()> {
                 }
                 Err(_) => "音量不明".into(),
             };
-            println!(" {mark} {}({volume})", info.name);
+            let rate = info
+                .sample_rate
+                .map_or("形式不明".into(), |r| format!("{r}Hz"));
+            println!(" {mark} {}({volume}、{rate})", info.name);
             if info.id == default && info.is_virtual_cable() {
                 println!(
                     "     注意: Windowsの既定が仮想ケーブルになっています。普段の機器に戻してください"
