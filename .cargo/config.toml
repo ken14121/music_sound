@@ -1,0 +1,3 @@
+# 実行ファイル1つで動くよう、Visual C++のランタイムを組み込む
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -1,0 +1,13 @@
+[package]
+name = "mix-core"
+description = "OSに依存しない音声処理"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+rtrb.workspace = true
+rubato.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,31 @@
+[workspace]
+resolver = "3"
+members = ["crates/mix-core", "crates/mix-windows", "crates/mix-probe"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+mix-core = { path = "crates/mix-core" }
+mix-windows = { path = "crates/mix-windows" }
+ebur128 = "=0.1.11"
+rtrb = "=0.4.1"
+rubato = { version = "=5.1.1", default-features = false }
+wasapi = "=0.28.0"
+# wasapi 0.28.0 が使う版に合わせる
+windows = "=0.62.2"
+
+[workspace.lints.clippy]
+# chunks_exact で十分読みやすい
+chunks_exact_to_as_chunks = "allow"
+
+[profile.dev]
+opt-level = 1
+
+[profile.test]
+opt-level = 3
+
+[profile.release]
+lto = "thin"

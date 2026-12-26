@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<title>合図音</title>
+<style>
+  body { font: 16px/1.7 system-ui, sans-serif; max-width: 40rem; margin: 2rem auto; padding: 0 1rem; }
+  button { font: inherit; padding: .6rem 1rem; margin: .2rem .4rem .2rem 0; }
+  button[aria-pressed="true"] { background: #14532d; color: #fff; }
+</style>
+<h1>合図音</h1>
+<p>このページは外部と通信しません。音はすべてこのページが作っています。<strong>最初はPCの音量を小さくしてください。</strong></p>
+<p>
+  <button data-tone="997" aria-pressed="false">A 997Hz(普段のブラウザ用)</button>
+  <button data-tone="1499" aria-pressed="false">B 1499Hz(専用ブラウザ用)</button>
+  <button id="click" aria-pressed="false">C 2秒ごとの「ピッ」(ずれの測定用)</button>
+</p>
+<p><label>サイト内の音量 <input id="volume" type="range" min="0" max="1" step="0.25" value="1"></label> <output id="shown">100%</output></p>
+<h2>別アプリの混入の確認(V10)</h2>
+<p>Discordを完全に終了してから押すと、このブラウザからDiscordを起動します。<br><a href="discord://">Discordを起動する</a></p>
+<script>
+  let context, master;
+  const playing = new Map();
+
+  function audio() {
+    if (!context) {
+      context = new AudioContext();
+      master = context.createGain();
+      master.gain.value = volume.value;
+      master.connect(context.destination);
+    }
+    context.resume();
+    return context;
+  }
+
+  function toggle(button, start) {
+    const stop = playing.get(button);
+    if (stop) { stop(); playing.delete(button); }
+    else playing.set(button, start(audio()));
+    button.setAttribute("aria-pressed", String(playing.has(button)));
+    document.title = playing.size ? "合図音 再生中" : "合図音";
+  }
+
+  for (const button of document.querySelectorAll("[data-tone]")) {
+    button.onclick = () => toggle(button, (ctx) => {
+      const tone = new OscillatorNode(ctx, { frequency: Number(button.dataset.tone) });
+      const level = new GainNode(ctx, { gain: 0.25 });
+      tone.connect(level).connect(master);
+      tone.start();
+      return () => tone.stop();
+    });
+  }
+
+  document.getElementById("click").onclick = (event) => toggle(event.currentTarget, (ctx) => {
+    // 裏のタブでもタイマーに頼らず正確に鳴るよう、2秒の波形を繰り返す
+    const buffer = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < ctx.sampleRate * 0.02; i++) {
+      data[i] = 0.5 * Math.sin(2 * Math.PI * 2003 * i / ctx.sampleRate);
+    }
+    const source = new AudioBufferSourceNode(ctx, { buffer, loop: true });
+    source.connect(master);
+    source.start();
+    return () => source.stop();
+  });
+
+  const volume = document.getElementById("volume");
+  volume.oninput = () => {
+    document.getElementById("shown").textContent = volume.value * 100 + "%";
+    if (master) master.gain.value = volume.value;
+  };
+</script>
+</html>
