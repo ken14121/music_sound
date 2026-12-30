@@ -564,6 +564,11 @@ impl Engine {
         }
     }
 
+    /// 利用者に知らせる出来事を加える。
+    pub fn report(&self, text: String) {
+        self.shared.notice(true, text);
+    }
+
     /// `after` より後に起きた出来事
     pub fn notices(&self, after: u64) -> Vec<Notice> {
         let links = lock(&self.shared.links);
@@ -573,6 +578,7 @@ impl Engine {
 
     /// 音声セッションを持つアプリの一覧
     pub fn list_apps(&self) -> Result<Vec<AppEntry>> {
+        device::init_com()?;
         let table = ProcessTable::snapshot()?;
         let own = std::env::current_exe()
             .ok()

@@ -7,7 +7,9 @@ use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows::Win32::System::Threading::{
     AvSetMmThreadCharacteristicsW, GetCurrentProcess, GetProcessTimes,
 };
-use windows::core::w;
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::core::{PCWSTR, w};
 
 /// プロセス単位ループバック録音の公式要件
 pub const PROCESS_LOOPBACK_MIN_BUILD: u32 = 20348;
@@ -70,4 +72,28 @@ pub fn memory_mb() -> f64 {
 
 pub(crate) fn filetime(time: FILETIME) -> u64 {
     (time.dwHighDateTime as u64) << 32 | time.dwLowDateTime as u64
+}
+
+/// 既定のブラウザでページを開く。`https://` 以外は開かない。
+pub fn open_url(url: &str) -> crate::Result<()> {
+    if !url.starts_with("https://") {
+        return Err("開けないアドレスです".into());
+    }
+    let url = crate::wide(url);
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            PCWSTR(url.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    // 32以下は失敗を表す(Win32の決まり)
+    if result.0 as isize > 32 {
+        Ok(())
+    } else {
+        Err("ブラウザを開けませんでした".into())
+    }
 }

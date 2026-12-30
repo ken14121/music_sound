@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<title>時間合わせ</title>
+<style>
+  body { font: 17px/1.8 system-ui, sans-serif; max-width: 34rem; margin: 3rem auto; padding: 0 1rem; }
+  button { font: inherit; padding: .7rem 1.4rem; }
+</style>
+<h1>時間合わせ</h1>
+<ol>
+  <li>ヘッドホンの片側をマイクに近づけます。</li>
+  <li>下のボタンを押し、「ピッ」という音を20秒ほど鳴らします。音量は、普段音楽を聞く大きさにします。</li>
+  <li>アプリに結果が出たら、このタブを閉じます。</li>
+</ol>
+<p><button id="play">合図音を鳴らす</button></p>
+<p>このページは外部と通信しません。</p>
+<script>
+  let source;
+  const button = document.getElementById("play");
+  button.onclick = () => {
+    if (source) {
+      source.stop();
+      source = null;
+      button.textContent = "合図音を鳴らす";
+      return;
+    }
+    const context = new AudioContext();
+    // 裏に回っても正確に鳴るよう、2秒の波形を繰り返す。周波数は mix-core の ClickOffset と同じ
+    const buffer = context.createBuffer(1, context.sampleRate * 2, context.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < context.sampleRate * 0.02; i++) {
+      data[i] = 0.5 * Math.sin(2 * Math.PI * 2003 * i / context.sampleRate);
+    }
+    source = new AudioBufferSourceNode(context, { buffer, loop: true });
+    source.connect(context.destination);
+    source.start();
+    button.textContent = "止める";
+  };
+</script>
+</html>

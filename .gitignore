@@ -2,3 +2,6 @@
 /dist
 # 検証ログ。機器の環境が分かるため、公開リポジトリには入れない
 mix-probe-logs/
+/app/node_modules/
+/app/dist/
+/app/src-tauri/gen/

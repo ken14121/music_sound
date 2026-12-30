@@ -1,0 +1,22 @@
+[package]
+name = "vc-audio-mixer"
+description = "VC音声ミキサー(仮称)"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[build-dependencies]
+tauri-build = "=2.8.1"
+
+[target.'cfg(windows)'.dependencies]
+mix-engine.workspace = true
+mix-library.workspace = true
+mix-windows.workspace = true
+serde.workspace = true
+tauri = { version = "=2.13.1", features = ["tray-icon", "image-png"] }
+tauri-plugin-dialog = "=2.9.0"
+tauri-plugin-single-instance = "=2.5.5"
+wasapi.workspace = true
+
+[lints]
+workspace = true
