@@ -74,10 +74,8 @@ pub struct TrackInput {
     started_once: bool,
     initial_target: usize,
     target: usize,
-    /// 鳴り始めてからのブロック数
-    playing_blocks: u32,
-    /// 鳴り始めの音切れを1回見逃した
-    forgiven: bool,
+    /// 直前の短い音切れからのブロック数
+    blocks_since_gap: u32,
     scratch: Vec<f32>,
     last: [f32; CHANNELS],
     fade_in: bool,
@@ -114,8 +112,7 @@ pub fn input_pair(target_ms: f64) -> (InputWriter, TrackInput) {
         started_once: false,
         initial_target: target,
         target,
-        playing_blocks: 0,
-        forgiven: false,
+        blocks_since_gap: u32::MAX,
         scratch,
         last: [0.0; CHANNELS],
         fade_in: true,
@@ -128,11 +125,12 @@ impl TrackInput {
     /// 補正だけでは毎秒0.5msしか減らず、その間ずっと遅延が残るため
     const EXCESS_FRAMES: usize = SAMPLE_RATE as usize / 25;
     const FADE_FRAMES: usize = 96;
-    /// 音切れのたびに目標残量を10ms増やす。遅延が際限なく増えないよう60msで止める
+    /// 音切れが続くときに目標残量を増やす量。遅延が際限なく増えないよう60msで止める
     const TARGET_STEP: usize = SAMPLE_RATE as usize / 100;
     const TARGET_MAX: usize = SAMPLE_RATE as usize * 60 / 1000;
-    /// 鳴り始めの1秒は届き方が乱れやすい。この間の最初の音切れでは目標残量を増やさない
-    const SETTLING_BLOCKS: u32 = SAMPLE_RATE / BLOCK_FRAMES as u32;
+    /// 音切れが続いていると見なす間隔(1分)。
+    /// 音が鳴り始める瞬間などの1回だけの途切れでは、遅延を増やさない
+    const REPEATED_GAP_BLOCKS: u32 = 60 * SAMPLE_RATE / BLOCK_FRAMES as u32;
     /// 0.2秒
     const SHORT_GAP_BLOCKS: u32 = SAMPLE_RATE / 5 / BLOCK_FRAMES as u32;
 
@@ -165,9 +163,9 @@ impl TrackInput {
         debug_assert_eq!(out.len(), BLOCK_SAMPLES);
         if self.stats.reconnected.swap(false, Relaxed) {
             self.set_target(self.initial_target);
-            self.playing_blocks = 0;
-            self.forgiven = false;
+            self.blocks_since_gap = u32::MAX;
         }
+        self.blocks_since_gap = self.blocks_since_gap.saturating_add(1);
         if let State::Filling { blocks } = self.state {
             if self.fill() < self.target.max(self.resampler.input_frames_next()) {
                 self.state = State::Filling {
@@ -180,14 +178,12 @@ impl TrackInput {
                 if blocks < Self::SHORT_GAP_BLOCKS {
                     self.stats.short_gaps.fetch_add(1, Relaxed);
                     // まとまって届く機器では余裕が足りない。同じ音切れを繰り返さないよう増やす
-                    let settling = self.playing_blocks < Self::SETTLING_BLOCKS;
-                    if !settling || std::mem::replace(&mut self.forgiven, true) {
+                    if self.blocks_since_gap < Self::REPEATED_GAP_BLOCKS {
                         self.set_target((self.target + Self::TARGET_STEP).min(Self::TARGET_MAX));
                     }
+                    self.blocks_since_gap = 0;
                 } else {
                     self.stats.idle_gaps.fetch_add(1, Relaxed);
-                    self.playing_blocks = 0;
-                    self.forgiven = false;
                 }
             }
             self.started_once = true;
@@ -199,7 +195,6 @@ impl TrackInput {
             self.fade_in = true;
         }
 
-        self.playing_blocks = self.playing_blocks.saturating_add(1);
         let fill = self.fill();
         if fill > self.target + Self::EXCESS_FRAMES {
             let excess = fill - self.target;
@@ -403,7 +398,7 @@ mod tests {
     }
 
     #[test]
-    fn reconnecting_restores_the_original_latency() {
+    fn single_gap_when_music_starts_does_not_add_latency() {
         let (mut writer, mut track) = input_pair(20.0);
         let mut device = Device::new(0.0);
         let mut out = [0.0; BLOCK_SAMPLES];
@@ -415,17 +410,25 @@ mod tests {
                 track.read_block(&mut out);
             }
         };
-        run(&mut track, 100, true);
-        run(&mut track, 20, false); // 鳴り始め直後の音切れ
-        run(&mut track, 400, true);
-        assert_eq!(track.target, 960);
-        run(&mut track, 20, false); // 落ち着いた後の音切れ
-        run(&mut track, 400, true);
-        assert_eq!(track.target, 1440);
+        let second = 200;
+        // 実機で起きた並び: つなぎ直し → 30秒間の無音 → 鳴り始めに1回途切れる
         track.stats().reconnected.store(true, Relaxed);
-        run(&mut track, 200 * 120, true);
+        run(&mut track, 30 * second, true);
+        run(&mut track, 20, false);
+        run(&mut track, 120 * second, true);
+        assert_eq!(track.stats().short_gaps.load(Relaxed), 1);
         assert_eq!(track.target, 960);
         assert!((track.controller.average() - 960.0).abs() < 240.0);
+
+        // 1分以内に続けて途切れたら増やし、つなぎ直したら戻す
+        run(&mut track, 20, false);
+        run(&mut track, 10 * second, true);
+        run(&mut track, 20, false);
+        run(&mut track, 10 * second, true);
+        assert_eq!(track.target, 1440);
+        track.stats().reconnected.store(true, Relaxed);
+        run(&mut track, second, true);
+        assert_eq!(track.target, 960);
     }
 
     #[test]
