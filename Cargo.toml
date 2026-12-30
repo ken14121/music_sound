@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/mix-core", "crates/mix-windows", "crates/mix-probe"]
+members = ["crates/*"]
 
 [workspace.package]
 version = "0.1.0"
@@ -9,11 +9,18 @@ publish = false
 
 [workspace.dependencies]
 mix-core = { path = "crates/mix-core" }
+mix-engine = { path = "crates/mix-engine" }
+mix-library = { path = "crates/mix-library" }
 mix-windows = { path = "crates/mix-windows" }
 ebur128 = "=0.1.11"
 rtrb = "=0.4.1"
 rubato = { version = "=5.1.1", default-features = false }
 wasapi = "=0.28.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+symphonia = { version = "=0.6.1", default-features = false, features = [
+    "opt-simd", "wav", "pcm", "flac", "ogg", "vorbis", "mp3", "id3v1", "id3v2",
+] }
 # wasapi 0.28.0 が使う版に合わせる
 windows = "=0.62.2"
 

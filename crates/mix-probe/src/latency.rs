@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use mix_core::{BLOCK_FRAMES, Gate, Limiter, SAMPLE_RATE};
 use mix_windows::device::DeviceInfo;
-use mix_windows::hotkey::{CtrlAltF, Hotkeys};
+use mix_windows::hotkey::{Hotkey, Hotkeys};
 use mix_windows::stream::{self, Packet, RenderStats, Source};
 use mix_windows::system::now_100ns;
 use mix_windows::{Result, device};
@@ -13,7 +13,7 @@ use crate::args::Args;
 use crate::common::{Log, Sink, Worker, percentile};
 use crate::run::{CEILING_DB, QUEUE_MS};
 
-const SFX_KEY: CtrlAltF = CtrlAltF(10);
+const SFX_KEY: Hotkey = Hotkey::ctrl_alt_f(10);
 const LEVEL: f32 = 0.5;
 
 #[derive(Default)]
@@ -83,7 +83,7 @@ pub fn latency(mut args: Args) -> Result<()> {
     if !hotkeys.failed.is_empty() {
         return Err(format!(
             "Ctrl+Alt+F{} をほかのアプリが使用中です",
-            SFX_KEY.0
+            crate::common::f_number(SFX_KEY)
         ));
     }
 
@@ -237,17 +237,17 @@ pub fn latency(mut args: Args) -> Result<()> {
     finished
 }
 
-struct Trials {
+pub struct Trials {
     name: &'static str,
     goal: f64,
     /// 目標と比べる位置(0.95なら95%の値、1.0なら最大値)
     judged_at: f64,
-    values: Vec<f64>,
-    missed: usize,
+    pub values: Vec<f64>,
+    pub missed: usize,
 }
 
 impl Trials {
-    fn new(name: &'static str, goal: f64, judged_at: f64) -> Self {
+    pub fn new(name: &'static str, goal: f64, judged_at: f64) -> Self {
         Self {
             name,
             goal,
@@ -257,11 +257,11 @@ impl Trials {
         }
     }
 
-    fn add(&mut self, value: f64) {
+    pub fn add(&mut self, value: f64) {
         self.values.push(value);
     }
 
-    fn report(mut self, log: &mut Log) {
+    pub fn report(mut self, log: &mut Log) {
         self.values.sort_by(f64::total_cmp);
         if self.values.is_empty() {
             log.note(format!(

@@ -2,6 +2,8 @@
 
 use std::f64::consts::TAU;
 
+use crate::SAMPLE_RATE;
+
 /// 指定した周波数の正弦波の振幅。`samples` はモノラル。
 pub fn goertzel_amplitude(samples: &[f32], hz: f64, sample_rate: f64) -> f32 {
     if samples.is_empty() {
@@ -62,6 +64,43 @@ pub fn burst_onset(samples: &[f32], hz: f64, sample_rate: f64) -> Option<usize> 
     Some(below + 1)
 }
 
+/// 2秒ごとの合図音を使って、マイクの音がブラウザの音よりどれだけ遅いかを測る。
+#[derive(Default)]
+pub struct ClickOffset {
+    mic: Vec<f32>,
+    browser: Vec<f32>,
+}
+
+impl ClickOffset {
+    /// 合図音の周波数。合図音のページと同じ値にする。
+    pub const CLICK_HZ: f64 = 2003.0;
+    /// マイク側を前後0.4秒の範囲で探す
+    const SEARCH: usize = SAMPLE_RATE as usize * 2 / 5;
+    /// 合図音の間隔(2秒)
+    const HOP: usize = SAMPLE_RATE as usize * 2;
+
+    /// 同じ長さのモノラルの音を加え、新しく測れたずれ(ミリ秒)を返す。プラスはマイクが遅い。
+    pub fn push(&mut self, mic: &[f32], browser: &[f32]) -> Vec<f64> {
+        self.mic.extend_from_slice(mic);
+        self.browser.extend_from_slice(browser);
+        let rate = SAMPLE_RATE as f64;
+        let mut offsets = Vec::new();
+        while self.browser.len() >= Self::HOP + 2 * Self::SEARCH {
+            let window = &self.browser[Self::SEARCH..Self::SEARCH + Self::HOP];
+            let offset = burst_onset(window, Self::CLICK_HZ, rate).and_then(|onset| {
+                // windowの先頭はSEARCHずれているので、onsetがそのままマイク側の探し始めになる
+                let nearby = &self.mic[onset..onset + 2 * Self::SEARCH];
+                let found = burst_onset(nearby, Self::CLICK_HZ, rate)?;
+                Some((found as f64 - Self::SEARCH as f64) * 1000.0 / rate)
+            });
+            offsets.extend(offset);
+            self.browser.drain(..Self::HOP);
+            self.mic.drain(..Self::HOP);
+        }
+        offsets
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -99,5 +138,30 @@ mod tests {
         // 30ms(1440フレーム)の差を1ms以内の誤差で測れる
         assert!((microphone - browser - 1440).abs() < 48);
         assert_eq!(burst_onset(&vec![0.0; 48_000], 2003.0, 48_000.0), None);
+    }
+
+    #[test]
+    fn click_offset_is_measured_with_sign() {
+        let track = |delay: isize, level: f32| -> Vec<f32> {
+            let mut samples = vec![0.0; SAMPLE_RATE as usize * 11];
+            for click in 0..5isize {
+                let start = 30_000 + click * 96_000 + delay;
+                for (i, s) in tone(ClickOffset::CLICK_HZ, 1.0, 960)
+                    .into_iter()
+                    .enumerate()
+                {
+                    samples[start as usize + i] = level * s;
+                }
+            }
+            samples
+        };
+        for (delay, expected) in [(1200, 25.0), (-720, -15.0)] {
+            let measured = ClickOffset::default().push(&track(delay, 0.02), &track(0, 0.3));
+            assert!(measured.len() >= 4);
+            assert!(
+                measured.iter().all(|m| (m - expected).abs() < 1.0),
+                "{measured:?}"
+            );
+        }
     }
 }

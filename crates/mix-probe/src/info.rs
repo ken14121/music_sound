@@ -3,13 +3,13 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use mix_windows::browser::Browser;
-use mix_windows::hotkey::{CtrlAltF, Hotkeys};
+use mix_windows::hotkey::{Hotkey, Hotkeys};
 use mix_windows::process::ProcessTable;
 use mix_windows::{Result, device, system};
 use wasapi::{Direction, Role};
 
 use crate::args::Args;
-use crate::common::db;
+use crate::common::{db, profile_dir};
 
 pub fn info(args: Args) -> Result<()> {
     args.finish()?;
@@ -116,15 +116,16 @@ pub fn browser(mut args: Args) -> Result<()> {
     };
     args.finish()?;
 
-    let before = browser.dedicated_pid()?;
+    let profile = profile_dir(browser)?;
+    let before = browser.dedicated_pid(&profile)?;
     println!(
         "起動前の専用ブラウザ: {}",
         before.map_or("なし".into(), |p| format!("番号 {p}"))
     );
-    let launched = browser.launch(&write_page()?)?;
+    let launched = browser.launch(&profile, Some(&write_page()?))?;
     let start = Instant::now();
     let found = loop {
-        if let Some(pid) = browser.dedicated_pid()? {
+        if let Some(pid) = browser.dedicated_pid(&profile)? {
             break Some(pid);
         }
         if start.elapsed() > Duration::from_secs(20) {
@@ -174,21 +175,24 @@ pub fn browser(mut args: Args) -> Result<()> {
 pub fn hotkey(args: Args) -> Result<()> {
     args.finish()?;
     let (sender, receiver) = mpsc::channel();
-    let keys = [CtrlAltF(9), CtrlAltF(10)];
+    let keys = [Hotkey::ctrl_alt_f(9), Hotkey::ctrl_alt_f(10)];
     let hotkeys = Hotkeys::register(&keys, move |key| {
         let _ = sender.send(key);
     });
     for key in &hotkeys.failed {
         println!(
             "Ctrl+Alt+F{} は登録できません。ほかのアプリが使用中の可能性があります",
-            key.0
+            crate::common::f_number(key)
         );
     }
     println!("別のアプリやゲームを前面にして、Ctrl+Alt+F9 か F10 を押してください。Ctrl+C で終了");
     let mut count = 0;
     for key in receiver {
         count += 1;
-        println!("{count}回目: Ctrl+Alt+F{} が届きました", key.0);
+        println!(
+            "{count}回目: Ctrl+Alt+F{} が届きました",
+            crate::common::f_number(key)
+        );
     }
     Ok(())
 }

@@ -5,6 +5,8 @@ mod args;
 #[cfg(windows)]
 mod common;
 #[cfg(windows)]
+mod engine_check;
+#[cfg(windows)]
 mod info;
 #[cfg(windows)]
 mod latency;
@@ -30,6 +32,10 @@ const USAGE: &str = "\
         [--mic 名前の一部] [--mic-db dB] [--browser-db dB]
         [--minutes 分] [--clicks] [--browser-delay-ms ミリ秒] [--queue-ms ミリ秒]
 
+  engine [--count 回] [--target music-chrome|music-edge] [--low-latency]
+                           アプリ本体の音声エンジンで、効果音の遅延を測る
+                           (--target を付け、専用ブラウザでBを鳴らすと、送出切替も測る)
+
 対象: music-chrome | music-edge(専用ブラウザ) | exe:firefox.exe | pid:1234";
 
 #[cfg(windows)]
@@ -51,6 +57,7 @@ fn main() -> std::process::ExitCode {
             "meter" => meter::meter(args),
             "latency" => latency::latency(args),
             "run" => run::run(args),
+            "engine" => engine_check::engine(args),
             _ => {
                 println!("{USAGE}");
                 Ok(())

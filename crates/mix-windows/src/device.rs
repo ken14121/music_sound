@@ -120,6 +120,8 @@ pub struct Session {
     /// 音量ミキサーの音量(0〜1)。ミュート中は0
     pub mixer_level: f32,
     pub endpoint: String,
+    /// 鳴らしている機器そのものがミュートされている
+    pub endpoint_muted: bool,
 }
 
 /// 全再生機器の音声セッション。システム音(番号0)は除く。
@@ -134,6 +136,11 @@ pub fn sessions() -> Result<Vec<Session>> {
     for device in &devices {
         let Ok(device) = device else { continue };
         let endpoint = device.get_friendlyname().unwrap_or_default();
+        let muted = device
+            .get_id()
+            .ok()
+            .and_then(|id| endpoint_volume(&id).ok())
+            .is_some_and(|(_, muted)| muted);
         let list = unsafe {
             device
                 .as_immdevice()
@@ -148,7 +155,7 @@ pub fn sessions() -> Result<Vec<Session>> {
             }
         };
         for index in 0..unsafe { list.GetCount() }.unwrap_or(0) {
-            match unsafe { read_session(&list, index, &endpoint) } {
+            match unsafe { read_session(&list, index, &endpoint, muted) } {
                 Ok(session) if session.pid != 0 => sessions.push(session),
                 Ok(_) => {}
                 Err(error) => failure = Some(error),
@@ -167,6 +174,7 @@ unsafe fn read_session(
     list: &IAudioSessionEnumerator,
     index: i32,
     endpoint: &str,
+    endpoint_muted: bool,
 ) -> windows::core::Result<Session> {
     unsafe {
         let control = list.GetSession(index)?;
@@ -181,6 +189,7 @@ unsafe fn read_session(
                 volume.GetMasterVolume()?
             },
             endpoint: endpoint.to_string(),
+            endpoint_muted,
         })
     }
 }

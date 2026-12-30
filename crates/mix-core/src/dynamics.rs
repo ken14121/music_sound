@@ -93,6 +93,10 @@ impl Limiter {
         }
     }
 
+    pub fn set_ceiling_db(&mut self, ceiling_db: f32) {
+        self.ceiling = crate::db_to_gain(ceiling_db);
+    }
+
     pub fn process(&mut self, buffer: &mut [f32]) {
         for frame in buffer.chunks_exact_mut(CHANNELS) {
             for sample in frame.iter_mut() {

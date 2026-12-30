@@ -4,17 +4,17 @@ use std::time::{Duration, Instant};
 
 use ebur128::{EbuR128, Mode};
 use mix_core::{
-    BLOCK_FRAMES, BLOCK_SAMPLES, Delay, Gate, InputStats, InputWriter, Limiter, SAMPLE_RATE,
-    TrackInput, db_to_gain, frames_to_ms, input_pair,
+    BLOCK_FRAMES, BLOCK_SAMPLES, ClickOffset, Delay, Gate, InputStats, InputWriter, Limiter,
+    SAMPLE_RATE, TrackInput, db_to_gain, frames_to_ms, input_pair,
 };
 use mix_windows::device::{self, DeviceInfo};
-use mix_windows::hotkey::{CtrlAltF, Hotkeys};
+use mix_windows::hotkey::{Hotkey, Hotkeys};
 use mix_windows::stream::{self, Packet, RenderStats, Source};
 use mix_windows::{Result, system};
 use wasapi::{Direction, Role};
 
 use crate::args::Args;
-use crate::common::{CLICK, Log, Sink, Target, Worker, tree_audio};
+use crate::common::{Log, Sink, Target, Worker, tree_audio};
 
 /// 再生機器への先渡し量(初期値)
 pub const QUEUE_MS: usize = 20;
@@ -23,10 +23,10 @@ pub const CEILING_DB: f32 = -3.0;
 /// マイクとブラウザのバッファの目標残量
 const INPUT_TARGET_MS: f64 = 20.0;
 
-const QUIETER: CtrlAltF = CtrlAltF(7);
-const LOUDER: CtrlAltF = CtrlAltF(8);
-const GATE: CtrlAltF = CtrlAltF(9);
-const SFX: CtrlAltF = CtrlAltF(10);
+const QUIETER: Hotkey = Hotkey::ctrl_alt_f(7);
+const LOUDER: Hotkey = Hotkey::ctrl_alt_f(8);
+const GATE: Hotkey = Hotkey::ctrl_alt_f(9);
+const SFX: Hotkey = Hotkey::ctrl_alt_f(10);
 
 struct Shared {
     /// ブラウザの送出。起動直後は必ずOFF
@@ -425,7 +425,7 @@ fn register_hotkeys(shared: &Arc<Shared>) -> Hotkeys {
     for key in &hotkeys.failed {
         println!(
             "Ctrl+Alt+F{} は登録できません。ほかのアプリが使用中の可能性があります",
-            key.0
+            crate::common::f_number(key)
         );
     }
     hotkeys
@@ -493,13 +493,7 @@ impl Mixer {
 struct Analysis {
     mic: EbuR128,
     browser: EbuR128,
-    clicks: Option<Clicks>,
-}
-
-#[derive(Default)]
-struct Clicks {
-    mic: Vec<f32>,
-    browser: Vec<f32>,
+    clicks: Option<ClickOffset>,
     offsets: Vec<f64>,
 }
 
@@ -511,7 +505,8 @@ impl Analysis {
         Ok(Self {
             mic: meter()?,
             browser: meter()?,
-            clicks: clicks.then(Clicks::default),
+            clicks: clicks.then(ClickOffset::default),
+            offsets: Vec::new(),
         })
     }
 
@@ -531,14 +526,10 @@ impl Analysis {
         let _ = self.mic.add_frames_f32(&mic);
         let _ = self.browser.add_frames_f32(&browser);
         if let Some(clicks) = &mut self.clicks {
-            clicks.mic.extend(mic);
-            clicks.browser.extend(browser);
-            while let Some(measured) = clicks.next() {
-                if let Some(offset) = measured {
-                    println!("ずれ: {offset:+.1}ms");
-                    log.line(format!("# ずれ {offset:+.1}"));
-                    clicks.offsets.push(offset);
-                }
+            for offset in clicks.push(&mic, &browser) {
+                println!("ずれ: {offset:+.1}ms");
+                log.line(format!("# ずれ {offset:+.1}"));
+                self.offsets.push(offset);
             }
         }
     }
@@ -550,9 +541,10 @@ impl Analysis {
     }
 
     fn summarize(self, log: &mut Log) {
-        let Some(Clicks { mut offsets, .. }) = self.clicks else {
+        if self.clicks.is_none() {
             return;
-        };
+        }
+        let mut offsets = self.offsets;
         if offsets.is_empty() {
             log.note(
                 "V5 ずれ: 測定できませんでした。ヘッドホンをマイクに近づけ、音量を確認してください",
@@ -568,31 +560,6 @@ impl Analysis {
             at(1.0),
             offsets.len()
         ));
-    }
-}
-
-impl Clicks {
-    /// マイク側を前後0.4秒の範囲で探す
-    const SEARCH: usize = SAMPLE_RATE as usize * 2 / 5;
-    /// 合図音の間隔(2秒)
-    const HOP: usize = SAMPLE_RATE as usize * 2;
-
-    /// 2秒分を調べる。音が足りなければ `None`、合図音が見つからなければ `Some(None)`
-    fn next(&mut self) -> Option<Option<f64>> {
-        if self.browser.len() < Self::HOP + 2 * Self::SEARCH {
-            return None;
-        }
-        let rate = SAMPLE_RATE as f64;
-        let window = &self.browser[Self::SEARCH..Self::SEARCH + Self::HOP];
-        let offset = mix_core::burst_onset(window, CLICK, rate).and_then(|onset| {
-            // windowの先頭はSEARCHずれているので、onsetがそのままマイク側の探し始めになる
-            let nearby = &self.mic[onset..onset + 2 * Self::SEARCH];
-            let found = mix_core::burst_onset(nearby, CLICK, rate)?;
-            Some((found as f64 - Self::SEARCH as f64) * 1000.0 / rate)
-        });
-        self.browser.drain(..Self::HOP);
-        self.mic.drain(..Self::HOP);
-        Some(offset)
     }
 }
 
@@ -642,37 +609,4 @@ fn summarize(history: &[Sample], log: &mut Log) {
     log.note(format!(
         "CPU(PC全体に対する割合): 平均{average:.2}%、最大{peak:.2}%"
     ));
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn click_offset_is_measured_with_sign() {
-        let track = |delay: isize, level: f32| -> Vec<f32> {
-            let mut samples = vec![0.0; SAMPLE_RATE as usize * 11];
-            for click in 0..5isize {
-                let start = 30_000 + click * 96_000 + delay;
-                for i in 0..960 {
-                    let phase = std::f64::consts::TAU * CLICK * i as f64 / SAMPLE_RATE as f64;
-                    samples[start as usize + i] = level * phase.sin() as f32;
-                }
-            }
-            samples
-        };
-        for (delay, expected) in [(1200, 25.0), (-720, -15.0)] {
-            let mut clicks = Clicks {
-                browser: track(0, 0.3),
-                mic: track(delay, 0.02),
-                offsets: Vec::new(),
-            };
-            let measured: Vec<f64> = std::iter::from_fn(|| clicks.next()).flatten().collect();
-            assert!(measured.len() >= 4);
-            assert!(
-                measured.iter().all(|m| (m - expected).abs() < 1.0),
-                "{measured:?}"
-            );
-        }
-    }
 }

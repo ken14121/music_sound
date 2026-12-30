@@ -2,13 +2,17 @@
 
 use std::collections::{HashMap, HashSet};
 
-use windows::Win32::Foundation::{CloseHandle, FILETIME};
+use windows::Win32::Foundation::{CloseHandle, FILETIME, HWND, LPARAM};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
 };
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
+};
+use windows::core::BOOL;
 
 use crate::{Context, Result};
 
@@ -123,6 +127,35 @@ fn is_older(parent: u32, child: u32) -> bool {
         (Some(parent), Some(child)) => parent <= child,
         _ => true,
     }
+}
+
+/// `pids` のプロセスが開いている窓の題名に、`word` を含むものがあるか。
+/// 題名は記録も表示もせず、その場で調べるだけにする。
+pub fn any_window_title_contains(pids: &HashSet<u32>, word: &str) -> bool {
+    struct Search<'a> {
+        pids: &'a HashSet<u32>,
+        word: &'a str,
+        found: bool,
+    }
+    unsafe extern "system" fn visit(window: HWND, search: LPARAM) -> BOOL {
+        let search = unsafe { &mut *(search.0 as *mut Search) };
+        let mut pid = 0;
+        let mut title = [0u16; 512];
+        unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
+        if search.pids.contains(&pid) && unsafe { IsWindowVisible(window) }.as_bool() {
+            let len = unsafe { GetWindowTextW(window, &mut title) }.max(0) as usize;
+            search.found |= String::from_utf16_lossy(&title[..len]).contains(search.word);
+        }
+        BOOL::from(!search.found)
+    }
+    let mut search = Search {
+        pids,
+        word,
+        found: false,
+    };
+    // 途中で打ち切るとエラーが返るが、結果は `found` で分かる
+    let _ = unsafe { EnumWindows(Some(visit), LPARAM(&raw mut search as isize)) };
+    search.found
 }
 
 #[cfg(test)]

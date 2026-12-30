@@ -7,17 +7,28 @@ mod analysis;
 mod drift;
 mod dynamics;
 mod input;
+mod loudness;
 
-pub use analysis::{burst_onset, first_above, goertzel_amplitude, last_above};
+pub use analysis::{ClickOffset, burst_onset, first_above, goertzel_amplitude, last_above};
 pub use drift::DriftController;
 pub use dynamics::{Delay, Gate, Limiter};
 pub use input::{InputStats, InputWriter, TrackInput, input_pair};
+pub use loudness::{Ducker, DuckingSettings, LoudnessCap, LoudnessMeter, SmoothGain};
 
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 /// 1回に処理するフレーム数(5ms)
 pub const BLOCK_FRAMES: usize = 240;
 pub const BLOCK_SAMPLES: usize = BLOCK_FRAMES * CHANNELS;
+
+/// マイクの音を加工する部品。将来のボイスチェンジャーはこれを実装して差し込む。
+pub trait AudioProcessor: Send {
+    fn prepare(&mut self, sample_rate: u32, max_frames: usize, channels: usize);
+    /// 音声スレッドから呼ばれる。メモリ確保とロックをしないこと。
+    fn process(&mut self, buffer: &mut [f32]);
+    fn latency_frames(&self) -> usize;
+    fn reset(&mut self);
+}
 
 pub fn db_to_gain(db: f32) -> f32 {
     10f32.powf(db / 20.0)

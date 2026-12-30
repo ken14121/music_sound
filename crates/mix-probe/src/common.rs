@@ -1,3 +1,4 @@
+use std::borrow::Borrow;
 use std::fmt::Display;
 use std::fs::File;
 use std::io::Write;
@@ -10,6 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use mix_windows::Result;
 use mix_windows::browser::Browser;
 use mix_windows::device::{self, Session};
+use mix_windows::hotkey::Hotkey;
 use mix_windows::process::ProcessTable;
 use mix_windows::stream::{self, Packet, Source};
 
@@ -17,6 +19,15 @@ use mix_windows::stream::{self, Packet, Source};
 pub const TONE_A: f64 = 997.0;
 pub const TONE_B: f64 = 1499.0;
 pub const CLICK: f64 = 2003.0;
+
+/// 検証用の専用プロファイル
+pub fn profile_dir(browser: Browser) -> Result<PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA がありません")?;
+    Ok(PathBuf::from(base)
+        .join("music_sound-probe")
+        .join("browser")
+        .join(browser.folder()))
+}
 
 /// 取り込みの対象
 #[derive(Clone)]
@@ -51,7 +62,7 @@ impl Target {
     /// 現在の親プロセス。動いていなければ `None`
     pub fn resolve(&self) -> Result<Option<u32>> {
         let pid = match self {
-            Target::Music(browser) => browser.dedicated_pid()?,
+            Target::Music(browser) => browser.dedicated_pid(&profile_dir(*browser)?)?,
             Target::Exe(exe) => {
                 let roots = ProcessTable::snapshot()?.roots_of_exe(exe);
                 if roots.len() > 1 {
@@ -237,4 +248,9 @@ pub fn db(amplitude: f32) -> String {
 pub fn percentile(sorted: &[f64], ratio: f64) -> f64 {
     let index = ((sorted.len() as f64 * ratio).ceil() as usize).clamp(1, sorted.len());
     sorted[index - 1]
+}
+
+/// このプログラムが使うのは Ctrl+Alt+F1〜F12 だけ
+pub fn f_number(key: impl Borrow<Hotkey>) -> u16 {
+    key.borrow().key + 1 - Hotkey::ctrl_alt_f(1).key
 }

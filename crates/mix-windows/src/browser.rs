@@ -60,29 +60,23 @@ impl Browser {
         None
     }
 
-    /// 音楽専用のデータフォルダー
-    pub fn profile_dir(self) -> Result<PathBuf> {
-        let base = std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA がありません")?;
-        let name = match self {
+    /// 専用プロファイルを置くフォルダーの名前
+    pub fn folder(self) -> &'static str {
+        match self {
             Browser::Chrome => "chrome",
             Browser::Edge => "edge",
-        };
-        Ok(Path::new(&base)
-            .join("music_sound-probe")
-            .join("browser")
-            .join(name))
+        }
     }
 
     /// 専用プロファイルで起動する。返すのは起動したプロセスの番号で、
     /// 既に動いていれば既存側に処理を渡してすぐ終了する。
-    pub fn launch(self, page: &Path) -> Result<u32> {
+    pub fn launch(self, profile: &Path, page: Option<&Path>) -> Result<u32> {
         let exe = self
             .path()
             .ok_or_else(|| format!("{} が見つかりません", self.exe()))?;
-        let profile = self.profile_dir()?;
-        std::fs::create_dir_all(&profile).context("専用プロファイルを作れません")?;
+        std::fs::create_dir_all(profile).context("専用プロファイルを作れません")?;
         let mut data_dir = std::ffi::OsString::from("--user-data-dir=");
-        data_dir.push(&profile);
+        data_dir.push(profile);
         let child = Command::new(exe)
             .arg(data_dir)
             .args([
@@ -90,7 +84,7 @@ impl Browser {
                 "--no-default-browser-check",
                 "--new-window",
             ])
-            .arg(page)
+            .args(page)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -103,8 +97,8 @@ impl Browser {
     ///
     /// Chromiumが二重起動の確認に使う、データフォルダー名を題名にした
     /// メッセージ専用の窓を探す。公開された仕様ではない。
-    pub fn dedicated_pid(self) -> Result<Option<u32>> {
-        let title = wide(self.profile_dir()?);
+    pub fn dedicated_pid(self, profile: &Path) -> Result<Option<u32>> {
+        let title = wide(profile);
         let mut pid = 0;
         unsafe {
             let Ok(window) = FindWindowExW(
