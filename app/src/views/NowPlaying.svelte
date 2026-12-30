@@ -45,7 +45,7 @@
       case "cableVolumeLowered":
         return `WindowsのCABLE Outputの音量が${warning.percent}%です。声も小さく届きます。100%に戻してください。`;
       case "discordInBrowser":
-        return "取り込んでいるブラウザでDiscordが開かれています。友人の声が本人に返るので、閉じてください。";
+        return "取り込んでいるブラウザでDiscordを開いているようです。通話中だと友人の声が本人に返るので、閉じてください。";
       case "watchFailed":
         return `別のアプリの音が混ざっていないかを確認できません(${warning.reason})。`;
       case "hotkeysUnavailable":

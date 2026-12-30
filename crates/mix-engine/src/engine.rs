@@ -198,6 +198,8 @@ struct Shared {
     /// 設定が変わったので、つなぎ直す
     reopen_output: AtomicBool,
     reopen_headphones: AtomicBool,
+    /// ミキサーが止まっている間に届かなかった設定を、送り直す
+    resend_mix: AtomicBool,
 }
 
 enum Measuring {
@@ -326,6 +328,7 @@ impl Engine {
             quit: AtomicBool::new(false),
             reopen_output: AtomicBool::new(false),
             reopen_headphones: AtomicBool::new(false),
+            resend_mix: AtomicBool::new(false),
         });
         let render_stats = Arc::new(RenderStats::default());
         let monitor = Monitor {
@@ -691,6 +694,7 @@ fn run_output(shared: &Shared, mut mixer: Mixer, stats: &RenderStats) {
                 shared.notice(false, "仮想ケーブルに再接続しました");
             }
             connected_before = true;
+            shared.resend_mix.store(true, Relaxed);
             lock(&shared.links).cable = LinkState::Running {
                 name: cable.name.clone(),
             };
@@ -940,6 +944,14 @@ impl Monitor {
             }
             next_slow = Instant::now() + Duration::from_millis(500);
             self.shared.handle.collect_trash();
+            if self.shared.resend_mix.swap(false, Relaxed) {
+                let mix = self.shared.settings().mix;
+                let delay = Delay::new(mix.browser_delay_ms as f64);
+                let sent = self.shared.handle.send(MixCommand::Delay(delay))
+                    && self.shared.handle.send(MixCommand::Params(mix.params()));
+                // まだ詰まっていれば、次の回に送る
+                self.shared.resend_mix.store(!sent, Relaxed);
+            }
             self.watch_mic(&mut watch);
             let mut warnings = self.watch_browser(&mut watch);
             warnings.extend(self.watch_cable());
