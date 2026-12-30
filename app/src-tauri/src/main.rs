@@ -9,7 +9,18 @@ mod tray;
 
 #[cfg(windows)]
 fn main() {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
     use tauri::{Manager, WindowEvent};
+
+    // 準備中の失敗は、Tauriの中で異常終了になる。何も出ずに消えないよう、ここで理由を示す
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        default_hook(info);
+        if !STARTED.swap(true, Relaxed) {
+            report_failure(&info.to_string());
+        }
+    }));
 
     let result = tauri::Builder::default()
         // 2つ動くとホットキーを取り合うので、動いているほうを前面に出す
@@ -25,6 +36,7 @@ fn main() {
             // 効果音が多くても画面をすぐ出せるように、裏で読み込む
             let handle = app.handle().clone();
             std::thread::spawn(move || handle.state::<state::AppState>().load_all_sfx());
+            STARTED.store(true, Relaxed);
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -74,11 +86,22 @@ fn main() {
         ])
         .run(tauri::generate_context!());
     if let Err(error) = result {
-        // 画面を出せない場合に備え、原因をファイルに残す
-        let path = std::env::temp_dir().join("vc-audio-mixer-error.txt");
-        let _ = std::fs::write(path, format!("起動できませんでした: {error}"));
+        report_failure(&error.to_string());
         std::process::exit(1);
     }
+}
+
+/// 起動できなかった理由を、ファイルと小さな窓で知らせる。
+#[cfg(windows)]
+fn report_failure(reason: &str) {
+    let path = std::env::temp_dir().join("vc-audio-mixer-error.txt");
+    let _ = std::fs::write(path, reason);
+    mix_windows::system::show_error(
+        "VC音声ミキサー",
+        &format!(
+            "起動できませんでした。\n\nWindowsの「Microsoft Edge WebView2 ランタイム」が入っているかを確かめてください。\n\n{reason}"
+        ),
+    );
 }
 
 #[cfg(not(windows))]

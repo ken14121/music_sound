@@ -8,7 +8,7 @@ use windows::Win32::System::Threading::{
     AvSetMmThreadCharacteristicsW, GetCurrentProcess, GetProcessTimes,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW, SW_SHOWNORMAL};
 use windows::core::{PCWSTR, w};
 
 /// プロセス単位ループバック録音の公式要件
@@ -72,6 +72,19 @@ pub fn memory_mb() -> f64 {
 
 pub(crate) fn filetime(time: FILETIME) -> u64 {
     (time.dwHighDateTime as u64) << 32 | time.dwLowDateTime as u64
+}
+
+/// アプリの画面を出せないときに、理由を小さな窓で知らせる。
+pub fn show_error(title: &str, text: &str) {
+    let (title, text) = (crate::wide(title), crate::wide(text));
+    unsafe {
+        MessageBoxW(
+            None,
+            PCWSTR(text.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            MB_ICONERROR,
+        )
+    };
 }
 
 /// 既定のブラウザでページを開く。`https://` 以外は開かない。

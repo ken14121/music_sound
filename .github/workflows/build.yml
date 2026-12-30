@@ -5,6 +5,11 @@ on:
     paths: ["app/**", "crates/**", "tools/**", ".cargo/**", ".github/workflows/build.yml", "Cargo.*", "deny.toml", "docs/acceptance-guide.md"]
   workflow_dispatch:
 
+# 新しいプッシュがあれば、古い実行は取りやめる
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
